@@ -1,4 +1,5 @@
 import gc
+import time
 
 import pytest
 
@@ -51,3 +52,30 @@ def test_create_and_destroy():
     ndi.framesync_destroy(framesync)
     ndi.recv_destroy(receiver)
     ndi.send_destroy(sender)
+
+
+def test_timestamp():
+    # In 100 ns intervals.
+    start = ndi.util_get_timestamp()
+    time.sleep(0.05)
+    assert 0.04e7 < ndi.util_get_timestamp() - start < 5e7
+
+
+@pytest.mark.parametrize('set_delay, get_delay, get_other_delay', [
+    (ndi.recv_set_video_delay, ndi.recv_get_video_delay, ndi.recv_get_audio_delay),
+    (ndi.recv_set_audio_delay, ndi.recv_get_audio_delay, ndi.recv_get_video_delay),
+], ids=['video', 'audio'])
+def test_receiver_delay(set_delay, get_delay, get_other_delay):
+    receiver = ndi.recv_create_v3()
+    try:
+        assert get_delay(receiver) == 0
+        assert set_delay(receiver, 100)
+        assert get_delay(receiver) == 100
+        assert get_other_delay(receiver) == 0
+        # False means that the delay did not change.
+        assert not set_delay(receiver, 100)
+        # NDI limits the delay to two seconds.
+        assert set_delay(receiver, 10000)
+        assert get_delay(receiver) == 2000
+    finally:
+        ndi.recv_destroy(receiver)

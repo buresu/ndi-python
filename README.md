@@ -50,10 +50,21 @@ out: libavcodec.so.61
 ```
 In this case, libavcodec.so.61 corresponds to FFmpeg 7.x.
 
+## Planar 4:4:4 video
+With NDI 6.4, `RECV_COLOR_FORMAT_BEST_444` receives 4:4:4 video as planar NA48, NB48, NA4G or NB4G frames.  
+`data` holds their planes (Y, U, V and alpha, if any) stacked vertically. Split them like this:  
+```
+# NA48, NB48 (8-bit)
+planes = frame.data.reshape(-1, frame.yres, frame.xres)
+# NA4G, NB4G (16-bit)
+planes = frame.data.view(np.uint16).reshape(-1, frame.yres, frame.xres)
+```
+Frames to send take the same layout.
+
 ## Development
 
 ### Install NDI SDK
-NDI SDK is required for development.  
+NDI SDK 6.4 or later is required for development.  
 You should install according to your environment.  
 
 ### Windows, Mac, Ubuntu
@@ -75,12 +86,12 @@ pip install .
 
 If you need to set the NDI SDK directory explicitly:
 ```
-CMAKE_ARGS="-DNDI_SDK_DIR=/path/to/ndisdk" pip install .
+NDI_SDK_DIR=/path/to/ndisdk pip install .
 ```
 
 To build for a specific Python version:
 ```
-CMAKE_ARGS="-DNDI_SDK_DIR=/path/to/ndisdk" /path/to/python3.12 -m pip install .
+NDI_SDK_DIR=/path/to/ndisdk /path/to/python3.12 -m pip install .
 ```
 
 ## Test
