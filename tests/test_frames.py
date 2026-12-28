@@ -25,6 +25,46 @@ def test_video_frame_non_contiguous_data():
     np.testing.assert_array_equal(frame.data, view)
 
 
+PLANAR_444 = pytest.mark.parametrize('fourcc, planes, sample_bytes', [
+    (ndi.FOURCC_VIDEO_TYPE_NA48, 3, 1),
+    (ndi.FOURCC_VIDEO_TYPE_NB48, 4, 1),
+    (ndi.FOURCC_VIDEO_TYPE_NA4G, 3, 2),
+    (ndi.FOURCC_VIDEO_TYPE_NB4G, 4, 2),
+], ids=['NA48', 'NB48', 'NA4G', 'NB4G'])
+
+
+@PLANAR_444
+@pytest.mark.parametrize('fourcc_first', [True, False])
+def test_video_frame_planar_444_data(fourcc, planes, sample_bytes, fourcc_first):
+    # The planes are stacked vertically, so there are more rows than yres.
+    data = np.random.default_rng(0).integers(
+        0, 256, (90 * planes, 160, sample_bytes), dtype=np.uint8)
+    frame = ndi.VideoFrameV2()
+    if fourcc_first:
+        frame.FourCC = fourcc
+        frame.data = data
+    else:
+        frame.data = data
+        frame.FourCC = fourcc
+    assert (frame.xres, frame.yres) == (160, 90)
+    assert frame.line_stride_in_bytes == 160 * sample_bytes
+    assert frame.picture_aspect_ratio == pytest.approx(160 / 90)
+    np.testing.assert_array_equal(frame.data, data)
+
+
+def test_video_frame_planar_444_rejects_uneven_planes():
+    frame = ndi.VideoFrameV2()
+    frame.FourCC = ndi.FOURCC_VIDEO_TYPE_NA48
+    with pytest.raises(ValueError, match='3 planes'):
+        frame.data = np.zeros((100, 160), dtype=np.uint8)
+
+    frame = ndi.VideoFrameV2()
+    frame.data = np.zeros((90, 160), dtype=np.uint8)
+    with pytest.raises(ValueError, match='4 planes'):
+        frame.FourCC = ndi.FOURCC_VIDEO_TYPE_NB48
+    assert (frame.FourCC, frame.yres) == (ndi.FOURCC_VIDEO_TYPE_UYVY, 90)
+
+
 @pytest.mark.parametrize('frame_type', [ndi.AudioFrameV2, ndi.AudioFrameV3])
 def test_audio_frame_data(frame_type):
     data = np.random.default_rng(0).uniform(-1, 1, (2, 1600)).astype(np.float32)

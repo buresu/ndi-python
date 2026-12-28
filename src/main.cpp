@@ -14,6 +14,21 @@ namespace py = pybind11;
 template <typename T>
 using carray = py::array_t<T, py::array::c_style | py::array::forcecast>;
 
+// Number of full-resolution planes stacked below each other in the planar 4:4:4
+// formats. Other formats count as a single plane.
+inline int plane_count(NDIlib_FourCC_video_type_e FourCC) {
+  switch (FourCC) {
+  case NDIlib_FourCC_video_type_NA48:
+  case NDIlib_FourCC_video_type_NA4G:
+    return 3;
+  case NDIlib_FourCC_video_type_NB48:
+  case NDIlib_FourCC_video_type_NB4G:
+    return 4;
+  default:
+    return 1;
+  }
+}
+
 // Wrapper structs
 
 struct SourceWrapper {
@@ -155,18 +170,37 @@ struct VideoFrameV2Wrapper {
     if (arr.ndim() != 2 && arr.ndim() != 3)
       throw py::value_error(
           "video data must be a 2D or 3D array of rows and columns");
+    int yres = rows_to_yres(arr.shape(0), inner.FourCC);
     data_array = std::move(arr);
     auto info = data_array.request();
     inner.p_data = static_cast<uint8_t *>(info.ptr);
-    inner.yres = info.shape[0];
+    inner.yres = yres;
     inner.xres = info.shape[1];
-    inner.picture_aspect_ratio = info.shape[1] / float(info.shape[0]);
+    inner.picture_aspect_ratio = inner.xres / float(inner.yres);
     inner.line_stride_in_bytes = info.strides[0];
+  }
+  void set_fourcc(NDIlib_FourCC_video_type_e FourCC) {
+    // The resolution of data set earlier depends on how many planes it holds,
+    // and NDI would read past its end if yres still counted all of them.
+    if (plane_count(FourCC) != plane_count(inner.FourCC) && inner.p_data &&
+        data_array.size() > 0 && inner.p_data == data_array.data()) {
+      inner.yres = rows_to_yres(data_array.shape(0), FourCC);
+      inner.picture_aspect_ratio = inner.xres / float(inner.yres);
+    }
+    inner.FourCC = FourCC;
+  }
+  static int rows_to_yres(py::ssize_t rows, NDIlib_FourCC_video_type_e FourCC) {
+    int planes = plane_count(FourCC);
+    if (rows % planes != 0)
+      throw py::value_error("planar 4:4:4 video data must hold " +
+                            std::to_string(planes) +
+                            " planes of equal height stacked vertically");
+    return static_cast<int>(rows / planes);
   }
   py::array get_data() const {
     if (!inner.p_data)
       return py::array_t<uint8_t>();
-    int r = inner.yres, c = inner.xres;
+    int r = inner.yres * plane_count(inner.FourCC), c = inner.xres;
     size_t b1 = inner.line_stride_in_bytes;
     size_t b2 = c > 0 ? b1 / c : 0;
     size_t b3 = sizeof(uint8_t);
@@ -848,6 +882,10 @@ PYBIND11_MODULE(NDIlib, m) {
       .value("FOURCC_VIDEO_TYPE_BGRX", NDIlib_FourCC_video_type_BGRX)
       .value("FOURCC_VIDEO_TYPE_RGBA", NDIlib_FourCC_video_type_RGBA)
       .value("FOURCC_VIDEO_TYPE_RGBX", NDIlib_FourCC_video_type_RGBX)
+      .value("FOURCC_VIDEO_TYPE_NA48", NDIlib_FourCC_video_type_NA48)
+      .value("FOURCC_VIDEO_TYPE_NB48", NDIlib_FourCC_video_type_NB48)
+      .value("FOURCC_VIDEO_TYPE_NA4G", NDIlib_FourCC_video_type_NA4G)
+      .value("FOURCC_VIDEO_TYPE_NB4G", NDIlib_FourCC_video_type_NB4G)
       .value("FOURCC_VIDEO_TYPE_MAX", NDIlib_FourCC_video_type_max)
       .export_values();
 
@@ -905,7 +943,7 @@ PYBIND11_MODULE(NDIlib, m) {
       .def_property(
           "FourCC", [](const VideoFrameV2Wrapper &s) { return s.inner.FourCC; },
           [](VideoFrameV2Wrapper &s, NDIlib_FourCC_video_type_e v) {
-            s.inner.FourCC = v;
+            s.set_fourcc(v);
           })
       .def_property(
           "frame_rate_N",
@@ -1215,6 +1253,10 @@ PYBIND11_MODULE(NDIlib, m) {
       .value("RECV_BANDWIDTH_AUDIO_ONLY", NDIlib_recv_bandwidth_audio_only)
       .value("RECV_BANDWIDTH_LOWEST", NDIlib_recv_bandwidth_lowest)
       .value("RECV_BANDWIDTH_HIGHEST", NDIlib_recv_bandwidth_highest)
+      .value("RECV_BANDWIDTH_VIDEO_ONLY_LOWEST",
+             NDIlib_recv_bandwidth_video_only_lowest)
+      .value("RECV_BANDWIDTH_VIDEO_ONLY_HIGHEST",
+             NDIlib_recv_bandwidth_video_only_highest)
       .value("RECV_BANDWIDTH_MAX", NDIlib_recv_bandwidth_max)
       .export_values();
 
@@ -1225,6 +1267,7 @@ PYBIND11_MODULE(NDIlib, m) {
       .value("RECV_COLOR_FORMAT_UYVY_RGBA", NDIlib_recv_color_format_UYVY_RGBA)
       .value("RECV_COLOR_FORMAT_FASTEST", NDIlib_recv_color_format_fastest)
       .value("RECV_COLOR_FORMAT_BEST", NDIlib_recv_color_format_best)
+      .value("RECV_COLOR_FORMAT_BEST_444", NDIlib_recv_color_format_best_444)
       .value("RECV_COLOR_FORMAT_E_BGRX_BGRA",
              NDIlib_recv_color_format_e_BGRX_BGRA)
       .value("RECV_COLOR_FORMAT_E_UYVY_BGRA",
@@ -1561,6 +1604,42 @@ PYBIND11_MODULE(NDIlib, m) {
         py::str result(str);
         NDIlib_recv_free_string(p_instance, str);
         return result;
+      },
+      py::arg("instance"));
+
+  m.def(
+      "recv_set_video_delay",
+      [](py::capsule instance, int delay_in_ms) {
+        auto p_instance =
+            static_cast<NDIlib_recv_instance_type *>(instance.get_pointer());
+        return NDIlib_recv_set_video_delay(p_instance, delay_in_ms);
+      },
+      py::arg("instance"), py::arg("delay_in_ms"));
+
+  m.def(
+      "recv_get_video_delay",
+      [](py::capsule instance) {
+        auto p_instance =
+            static_cast<NDIlib_recv_instance_type *>(instance.get_pointer());
+        return NDIlib_recv_get_video_delay(p_instance);
+      },
+      py::arg("instance"));
+
+  m.def(
+      "recv_set_audio_delay",
+      [](py::capsule instance, int delay_in_ms) {
+        auto p_instance =
+            static_cast<NDIlib_recv_instance_type *>(instance.get_pointer());
+        return NDIlib_recv_set_audio_delay(p_instance, delay_in_ms);
+      },
+      py::arg("instance"), py::arg("delay_in_ms"));
+
+  m.def(
+      "recv_get_audio_delay",
+      [](py::capsule instance) {
+        auto p_instance =
+            static_cast<NDIlib_recv_instance_type *>(instance.get_pointer());
+        return NDIlib_recv_get_audio_delay(p_instance);
       },
       py::arg("instance"));
 
@@ -2418,6 +2497,8 @@ PYBIND11_MODULE(NDIlib, m) {
         NDIlib_util_P216_to_V210(&src_p216.inner, &dst_v210.inner);
       },
       py::arg("src_p216"), py::arg("dst_v210"));
+
+  m.def("util_get_timestamp", &NDIlib_util_get_timestamp);
 
   // Processing.NDI.deprecated
   // NOT IMPLEMENTED

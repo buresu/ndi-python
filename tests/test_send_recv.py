@@ -63,6 +63,78 @@ def test_send_recv_video(loopback, capture):
                    capture_video(loopback.receiver, check, capture))
 
 
+@pytest.mark.parametrize('fourcc, dtype, alpha', [
+    (ndi.FOURCC_VIDEO_TYPE_NA48, np.uint8, False),
+    (ndi.FOURCC_VIDEO_TYPE_NB48, np.uint8, True),
+    (ndi.FOURCC_VIDEO_TYPE_NA4G, np.uint16, False),
+    (ndi.FOURCC_VIDEO_TYPE_NB4G, np.uint16, True),
+], ids=['NA48', 'NB48', 'NA4G', 'NB4G'])
+def test_send_planar_444_video(loopback, fourcc, dtype, alpha):
+    # Pure blue in BT.601, which applies to SD resolutions.
+    levels = [41, 240, 110] + ([255] if alpha else [])
+    planes = np.empty((len(levels), 90, 160), dtype=dtype)
+    for plane, level in zip(planes, levels):
+        plane[:] = level * 257 if dtype == np.uint16 else level
+    frame = ndi.VideoFrameV2()
+    frame.FourCC = fourcc
+    frame.data = planes.reshape(-1, 160).view(np.uint8).reshape(
+        -1, 160, planes.itemsize)
+
+    def check(v):
+        assert (v.xres, v.yres) == (160, 90)
+        np.testing.assert_allclose(
+            v.data[:, :, :3], np.full((90, 160, 3), (255, 0, 0)), atol=16)
+
+    receive_frames(lambda: ndi.send_send_video_v2(loopback.sender, frame),
+                   capture_video(loopback.receiver, check))
+
+
+@pytest.mark.parametrize('bandwidth', [
+    ndi.RECV_BANDWIDTH_VIDEO_ONLY_LOWEST,
+    ndi.RECV_BANDWIDTH_VIDEO_ONLY_HIGHEST,
+], ids=['lowest', 'highest'])
+def test_receive_video_only(loopback, bandwidth):
+    recv_create = ndi.RecvCreateV3(loopback.source, bandwidth=bandwidth)
+    receiver = ndi.recv_create_v3(recv_create)
+    audio = make_audio_frame()
+    video = make_video_frame()
+
+    def send():
+        ndi.send_send_audio_v2(loopback.sender, audio)
+        ndi.send_send_video_v2(loopback.sender, video)
+
+    def capture_one():
+        t, v, _, _ = ndi.recv_capture_v2(receiver, 100, want_metadata=False)
+        assert t != ndi.FRAME_TYPE_AUDIO
+        if t != ndi.FRAME_TYPE_VIDEO:
+            return False
+        ndi.recv_free_video_v2(receiver, v)
+        return True
+
+    try:
+        receive_frames(send, capture_one, count=10)
+    finally:
+        ndi.recv_destroy(receiver)
+
+
+def test_receive_best_444(loopback):
+    # Uncompressed senders are 4:2:2 on the wire, so this falls back to P216.
+    recv_create = ndi.RecvCreateV3(
+        loopback.source, color_format=ndi.RECV_COLOR_FORMAT_BEST_444)
+    receiver = ndi.recv_create_v3(recv_create)
+
+    def check(v):
+        assert v.FourCC == ndi.FOURCC_VIDEO_TYPE_P216
+        assert v.data.shape == (90, 160, 2)
+
+    try:
+        receive_frames(
+            lambda: ndi.send_send_video_v2(loopback.sender, make_video_frame()),
+            capture_video(receiver, check))
+    finally:
+        ndi.recv_destroy(receiver)
+
+
 def test_send_recv_video_async(loopback):
     data = split_color_image()
 
