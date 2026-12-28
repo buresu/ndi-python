@@ -1,0 +1,37 @@
+name: Set up NDI SDK
+description: Fetches the NDI SDK from its private GitLab repository and points the wheel build at it.
+
+inputs:
+  token:
+    description: >-
+      Deploy token of the GitLab repository for the runner's OS (buresu/ndisdk_linux, ndisdk_mac or
+      ndisdk_windows), with the username ndi-python-ci and the read_repository scope.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The key covers the SDK commits and the list of files, both set in fetch.sh.
+    - name: Cache NDI SDK
+      id: cache
+      uses: actions/cache@v5
+      with:
+        path: ndi-sdk
+        key: ndi-sdk-${{ runner.os }}-${{ hashFiles('.github/actions/setup-ndi-sdk/fetch.sh') }}
+
+    - name: Fetch NDI SDK
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        NDI_SDK_TOKEN: ${{ inputs.token }}
+      run: bash .github/actions/setup-ndi-sdk/fetch.sh "$RUNNER_OS" ndi-sdk
+
+    # Linux wheels are built in a container, which has the project at /project.
+    - name: Set NDI_SDK_DIR
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Linux ]; then
+          echo "CIBW_ENVIRONMENT_LINUX=NDI_SDK_DIR=/project/ndi-sdk" >> "$GITHUB_ENV"
+        else
+          echo "NDI_SDK_DIR=$GITHUB_WORKSPACE/ndi-sdk" >> "$GITHUB_ENV"
+        fi
